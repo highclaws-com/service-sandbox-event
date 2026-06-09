@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Notification Test</title>
+    <style>
+        body { font-family: sans-serif; margin: 16px; }
+        button { margin: 2px; }
+        .toolbar { margin-bottom: 10px; }
+        .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .panel { border: 1px solid #ccc; padding: 8px; min-width: 0; }
+        .item { border: 1px solid #ddd; padding: 6px; margin: 6px 0; }
+        .cronjob-item { cursor: pointer; }
+        .selected { border-color: #333; background: #f7f7f7; }
+        .unread { font-weight: bold; }
+        .actions { margin-top: 4px; }
+        pre { background: #f5f5f5; padding: 8px; white-space: pre-wrap; overflow: auto; }
+    </style>
+</head>
+<body>
+    <h2>Notification Test</h2>
+
+    <div class="toolbar">
+        <button onclick="refreshAll()">Refresh</button>
+        <button onclick="markAllRead()">Mark All Read</button>
+        <button id="toggle-disabled" onclick="toggleDisabledCronjobs()">Show Paused Cronjobs</button>
+    </div>
+
+    <div class="layout">
+        <div class="panel">
+            <h3>Cron Jobs</h3>
+            <div id="cronjob-list"></div>
+        </div>
+        <div class="panel">
+            <h3>EventMsg</h3>
+            <div class="actions">
+                <button id="toggle-read" onclick="toggleSelectedRead()" disabled>Mark Unread</button>
+            </div>
+            <div id="message-list">Select a cron job.</div>
+        </div>
+    </div>
+
+    <script>
+        const ROUTE_BASE = '/' + location.pathname.split('/').filter(Boolean)[0];
+        let includeDisabledCronjobs = false;
+        let selectedCronjobId = null;
+        let cronjobs = [];
+
+        async function api(path, options = {}) {
+            const resp = await fetch(ROUTE_BASE + path, options);
+            const json = await resp.json();
+            if (!resp.ok) throw new Error(json.detail || json.error || resp.statusText);
+            return json;
+        }
+
+        function stop(event) {
+            event.stopPropagation();
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? '')
+                .replaceAll('&', '&amp;')
+                .replaceAll('<', '&lt;')
+                .replaceAll('>', '&gt;')
+                .replaceAll('"', '&quot;')
+                .replaceAll("'", '&#039;');
+        }
+
+        function scheduleText(item) {
+            if (item.schedule_display) return item.schedule_display;
+            if (item.schedule?.display) return item.schedule.display;
+            if (item.schedule?.expr) return item.schedule.expr;
+            if (item.schedule?.kind === 'interval') return `every ${item.schedule.minutes}m`;
+            return JSON.stringify(item.schedule || null);
+        }
+
+        function promptOrScript(item) {
+            return item.script || item.prompt || '';
+        }
+
+        function selectedCronjob() {
+            return cronjobs.find(item => item.id === selectedCronjobId) || null;
+        }
+
+        function renderReadButton() {
+            const readButton = document.getElementById('toggle-read');
+            const item = selectedCronjob();
+            readButton.disabled = !item;
+            readButton.textContent = item && item.read ? 'Mark Unread' : 'Mark Read';
+        }
+
+        function renderCronjobs() {
+            document.getElementById('toggle-disabled').textContent = includeDisabledCronjobs
+                ? 'Hide Paused Cronjobs'
+                : 'Show Paused Cronjobs';
+
+            document.getElementById('cronjob-list').innerHTML = cronjobs.map(item => {
+                const isSelected = item.id === selectedCronjobId;
+                const isActive = item.enabled && item.state !== 'paused';
+                const activeLabel = isActive ? 'Pause' : 'Activate';
+                const watchLabel = item.watching ? 'Unwatch' : 'Watch';
+                const line = [
+                    `read=${Boolean(item.read)}`,
+                    item.name || item.id,
+                    `${scheduleText(item)} / next=${item.next_run_at || ''}`,
+                    promptOrScript(item),
+                    `created=${item.created_at || ''}`,
+                    `state=${item.state || ''}`,
+                ].map(escapeHtml).join(', ');
+
+                return `
+                    <div class="item cronjob-item ${isSelected ? 'selected' : ''} ${item.read ? '' : 'unread'}" onclick="selectCronjob('${item.id}')">
+                        <div>${line}</div>
+                        <div class="actions" onclick="stop(event)">
+                            <button onclick="toggleWatch('${item.id}')">${watchLabel}</button>
+                            <button onclick="toggleActive('${item.id}')">${activeLabel}</button>
+                            <button onclick="deleteCronjob('${item.id}')">Delete</button>
+                        </div>
+                    </div>
+                `;
+            }).join('') || '<div>No cron jobs.</div>';
+            renderReadButton();
+        }
+
+        function renderMessages(messages) {
+            document.getElementById('message-list').innerHTML = messages.map(msg => `
+                <div class="item">
+                    <div>${escapeHtml(msg.created_at)} / id=${escapeHtml(msg.id)}</div>
+                    <pre>${escapeHtml(JSON.stringify(msg.payload, null, 2))}</pre>
+                </div>
+            `).join('') || '<div>No captured EventMsg rows.</div>';
+        }
+
+        async function loadCronjobs() {
+            const json = await api(`/api/v1/crons?include_paused=${includeDisabledCronjobs}`);
+            cronjobs = json.data || [];
+            if (selectedCronjobId && !cronjobs.some(item => item.id === selectedCronjobId)) {
+                selectedCronjobId = null;
+                renderMessages([]);
+            }
+            renderCronjobs();
+        }
+
+        async function loadMessages() {
+            if (!selectedCronjobId) {
+                document.getElementById('message-list').textContent = 'Select a cron job.';
+                return;
+            }
+            const json = await api(`/api/v1/crons/${selectedCronjobId}/msgs`);
+            renderMessages(json.data || []);
+        }
+
+        async function refreshAll() {
+            await loadCronjobs();
+            await loadMessages();
+        }
+
+        async function selectCronjob(id) {
+            selectedCronjobId = id;
+            const item = selectedCronjob();
+            if (item && !item.read) {
+                await api(`/api/v1/crons/${selectedCronjobId}/read`, { method: 'POST' });
+                await loadCronjobs();
+            } else {
+                renderCronjobs();
+            }
+            await loadMessages();
+        }
+
+        async function toggleSelectedRead() {
+            if (!selectedCronjobId) return;
+            await api(`/api/v1/crons/${selectedCronjobId}/read`, { method: 'POST' });
+            await loadCronjobs();
+        }
+
+        async function toggleDisabledCronjobs() {
+            includeDisabledCronjobs = !includeDisabledCronjobs;
+            await refreshAll();
+        }
+
+        async function toggleWatch(id) {
+            await api(`/api/v1/crons/${id}/watch`, { method: 'POST' });
+            await loadCronjobs();
+        }
+
+        async function toggleActive(id) {
+            const item = cronjobs.find(entry => entry.id === id);
+            const action = item && item.enabled && item.state !== 'paused' ? 'pause' : 'resume';
+            await api(`/api/v1/crons/${id}/${action}`, { method: 'POST' });
+            await loadCronjobs();
+        }
+
+        async function deleteCronjob(id) {
+            if (!confirm(`Delete cron job ${id}?`)) return;
+            await api(`/api/v1/crons/${id}`, { method: 'DELETE' });
+            if (selectedCronjobId === id) {
+                selectedCronjobId = null;
+                renderMessages([]);
+            }
+            await loadCronjobs();
+        }
+
+        async function markAllRead() {
+            await api('/api/v1/crons/read-all', { method: 'POST' });
+            await loadCronjobs();
+        }
+
+        refreshAll().catch(err => {
+            document.getElementById('cronjob-list').innerHTML = `<pre>${escapeHtml(err.message)}</pre>`;
+        });
+    </script>
+</body>
+</html>
