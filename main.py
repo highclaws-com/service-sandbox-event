@@ -148,7 +148,7 @@ def list_crons(
 
 
 @app.get("/api/v1/crons/unread-total")
-def get_crons_unread_total(include_paused: bool = Query(False)):
+def get_crons_unread_total(include_paused: bool = Query(True)):
     response = hermes_api_relay(
         "/api/jobs",
         {"include_disabled": str(include_paused).lower()},
