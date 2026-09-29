@@ -158,7 +158,6 @@ def list_crons(
         "limit": limit,
         "offset": offset,
         "total": len(cronjobs),
-        "total_unread": unread_by_profile.get(profile, 0),
         "unread_by_profile": unread_by_profile,
         "has_more": offset + limit < len(cronjobs),
     }
