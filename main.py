@@ -169,8 +169,13 @@ def list_crons(
 @app.get("/api/v1/crons/unread-total")
 def get_crons_unread_total():
     with psycopg.connect(DB_CONN_INFO, autocommit=True) as conn:
-        total_unread = count_unread_cron_msgs(conn)
-    return {"total_unread": total_unread}
+        rows = conn.execute(
+            'SELECT profile, COUNT(*) FROM "EventGroupMsg" '
+            "WHERE target_type = 'cronjob' AND unread "
+            "GROUP BY profile"
+        ).fetchall()
+    by_profile = {row[0]: row[1] for row in rows}
+    return {"total_unread": sum(by_profile.values()), "by_profile": by_profile}
 
 
 @app.post("/api/v1/crons/{cronjob_id}/watch")
