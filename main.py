@@ -87,12 +87,13 @@ def create_tables() -> None:
         )
 
 
-def count_unread_cron_msgs(conn, profile: str) -> int:
-    return conn.execute(
-        'SELECT COUNT(*) FROM "EventGroupMsg" '
-        "WHERE target_type = 'cronjob' AND unread AND profile = %s",
-        (profile,),
-    ).fetchone()[0]
+def count_unread_crons_by_profile(conn) -> dict[str, int]:
+    rows = conn.execute(
+        'SELECT profile, COUNT(*) FROM "EventGroupMsg" '
+        "WHERE target_type = 'cronjob' AND unread "
+        "GROUP BY profile"
+    ).fetchall()
+    return dict(rows)
 
 
 @app.get("/api/v1/crons")
@@ -111,9 +112,10 @@ def list_crons(
     )
     cronjobs = response["jobs"]
     cronjob_ids = [item["id"] for item in cronjobs]
-    total_unread = 0
-    if cronjob_ids:
-        with psycopg.connect(DB_CONN_INFO, autocommit=True) as conn:
+    states = {}
+    with psycopg.connect(DB_CONN_INFO, autocommit=True) as conn:
+        unread_by_profile = count_unread_crons_by_profile(conn)
+        if cronjob_ids:
             rows = conn.execute(
                 """
                 SELECT
@@ -131,15 +133,14 @@ def list_crons(
                 """,
                 (profile, cronjob_ids),
             ).fetchall()
-            total_unread = count_unread_cron_msgs(conn, profile)
+            states = {row[0]: {"watching": row[1], "unread": row[2], "has_msgs": row[3]} for row in rows}
 
-        states = {row[0]: {"watching": row[1], "unread": row[2], "has_msgs": row[3]} for row in rows}
-        for item in cronjobs:
-            state = states.get(item["id"], {})
-            item["watching"] = state.get("watching", DEFAULT_CRONJOB_WATCHING)
-            item["read"] = not state.get("unread", False)
-            item["has_msgs"] = state.get("has_msgs", False)
-            item["profile"] = profile
+    for item in cronjobs:
+        state = states.get(item["id"], {})
+        item["watching"] = state.get("watching", DEFAULT_CRONJOB_WATCHING)
+        item["read"] = not state.get("unread", False)
+        item["has_msgs"] = state.get("has_msgs", False)
+        item["profile"] = profile
 
     if sort_by in ["name", "next_run_at", "created_at", "state"]:
         reverse = sort_order == "desc"
@@ -157,7 +158,7 @@ def list_crons(
         "limit": limit,
         "offset": offset,
         "total": len(cronjobs),
-        "total_unread": total_unread,
+        "unread_by_profile": unread_by_profile,
         "has_more": offset + limit < len(cronjobs),
     }
 
@@ -165,13 +166,8 @@ def list_crons(
 @app.get("/api/v1/crons/unread-total")
 def get_crons_unread_total():
     with psycopg.connect(DB_CONN_INFO, autocommit=True) as conn:
-        rows = conn.execute(
-            'SELECT profile, COUNT(*) FROM "EventGroupMsg" '
-            "WHERE target_type = 'cronjob' AND unread "
-            "GROUP BY profile"
-        ).fetchall()
-    by_profile = {row[0]: row[1] for row in rows}
-    return {"total_unread": sum(by_profile.values()), "by_profile": by_profile}
+        total_unread = sum(count_unread_crons_by_profile(conn).values())
+    return {"total_unread": total_unread}
 
 
 @app.post("/api/v1/crons/{cronjob_id}/watch")
