@@ -87,16 +87,12 @@ def create_tables() -> None:
         )
 
 
-def count_unread_cron_msgs(conn, profile: str | None = None) -> int:
-    sql = (
+def count_unread_cron_msgs(conn, profile: str) -> int:
+    return conn.execute(
         'SELECT COUNT(*) FROM "EventGroupMsg" '
-        "WHERE target_type = 'cronjob' AND unread"
-    )
-    params: tuple = ()
-    if profile is not None:
-        sql += " AND profile = %s"
-        params = (profile,)
-    return conn.execute(sql, params).fetchone()[0]
+        "WHERE target_type = 'cronjob' AND unread AND profile = %s",
+        (profile,),
+    ).fetchone()[0]
 
 
 @app.get("/api/v1/crons")
