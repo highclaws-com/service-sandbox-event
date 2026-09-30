@@ -5,7 +5,7 @@ from urllib import error, parse, request
 
 import psycopg
 import uvicorn
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from psycopg.types.json import Jsonb
 
 
@@ -234,6 +234,20 @@ def delete_cronjob(cronjob_id: str, profile: str = "default"):
             (profile, cronjob_id),
         )
     return result
+
+
+@app.delete("/api/v1/profiles")
+def delete_stale_profiles(profiles: list[str] = Body(...)):
+    with psycopg.connect(DB_CONN_INFO, autocommit=True) as conn:
+        rows = conn.execute(
+            """
+            DELETE FROM "EventGroupMsg"
+            WHERE NOT (profile = ANY(%s))
+            RETURNING target_id
+            """,
+            (profiles,),
+        ).fetchall()
+    return {"deleted": len(rows)}
 
 
 @app.get("/api/v1/crons/{cronjob_id}/msgs")
