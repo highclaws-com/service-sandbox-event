@@ -85,6 +85,13 @@ def create_tables() -> None:
             )
             """
         )
+        # Supports per-target message listing, retention, and cascade deletes.
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS "idx_EventMsg_target_latest"
+            ON "EventMsg" (profile, target_id, created_at DESC, id DESC)
+            """
+        )
 
 
 def count_unread_crons_by_profile(conn) -> dict[str, int]:
